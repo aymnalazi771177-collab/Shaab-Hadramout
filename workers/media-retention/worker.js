@@ -1,11 +1,11 @@
-const KEY_PATTERN=/^[a-f0-9-]{36}\\.(jpg|png|webp|gif|mp4|webm|mov|mp3|m4a|ogg|wav|aac)$/i;
+const KEY_PATTERN=/^[a-f0-9-]{36}\.(jpg|png|webp|gif|mp4|webm|mov|mp3|m4a|ogg|wav|aac)$/i;
 function mediaKey(value){
   if(typeof value!=="string")return "";
   const raw=value.trim();
   if(KEY_PATTERN.test(raw))return raw;
   try{
     const pathname=new URL(raw,"https://local.invalid").pathname;
-    const match=pathname.match(/\\/api\\/media\\/([^/]+)$/i);
+    const match=pathname.match(/\/api\/media\/([^/]+)$/i);
     if(!match)return "";
     const key=decodeURIComponent(match[1]);
     return KEY_PATTERN.test(key)?key:"";
@@ -54,10 +54,12 @@ async function cleanupExpiredReels(env){
   const rows=expired.results||[];
   let deletedItems=0,deletedGroups=0,deletedMedia=0,keptMedia=0;
   for(const item of rows){
-    await env.DB.batch([
+    const deletes=[
       env.DB.prepare("DELETE FROM club_reel_likes WHERE story_id=?").bind(item.id),
       env.DB.prepare("DELETE FROM club_reel_items WHERE id=?").bind(item.id)
-    ]);
+    ];
+    if(item.legacy_reel_id)deletes.push(env.DB.prepare("DELETE FROM club_reels WHERE id=?").bind(item.legacy_reel_id));
+    await env.DB.batch(deletes);
     deletedItems++;
     const cleanup=await deleteMediaIfUnreferenced(env,[item.media_key,item.media_url,item.thumbnail_key,item.thumbnail_url]);
     deletedMedia+=cleanup.deleted;
