@@ -72,7 +72,9 @@ async function cleanupExpiredReels(env){
       deletedGroups++;
     }
   }
-  return {expiredItemsFound:rows.length,deletedItems,deletedGroups,deletedMedia,keptMedia};
+  const orphanLikes=await env.DB.prepare("DELETE FROM club_reel_likes WHERE NOT EXISTS (SELECT 1 FROM club_reel_items i WHERE i.id=club_reel_likes.story_id) AND NOT EXISTS (SELECT 1 FROM club_reels r WHERE r.id=club_reel_likes.story_id)").run();
+  const deletedOrphanLikes=Number(orphanLikes.meta?.changes||0);
+  return {expiredItemsFound:rows.length,deletedItems,deletedGroups,deletedMedia,keptMedia,deletedOrphanLikes};
 }
 async function runCleanup(env){
   if(!env.DB||!env.NEWS_MEDIA)throw new Error("Missing DB or NEWS_MEDIA binding");
