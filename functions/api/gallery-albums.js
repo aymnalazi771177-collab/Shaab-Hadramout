@@ -69,7 +69,26 @@ export async function onRequestPost({request,env}){
     for(const photo of data.photos){
       await env.DB.prepare("INSERT INTO club_media(title,description,media_type,media_url,media_key,album_id) VALUES(?,?,'image',?,?,?)").bind(data.title,"",String(photo.media_url).trim(),String(photo.media_key||""),albumId).run();
     }
-    return json({success:true,id:albumId,photos_count:data.photos.length},201);
+
+    // Keep the newest 20 albums; remove their photo rows and unused R2 files.
+    const expiredAlbums=await env.DB.prepare("SELECT id,cover_url,cover_key FROM club_gallery_albums ORDER BY id DESC LIMIT -1 OFFSET 20").all();
+    const expiredIds=(expiredAlbums.results||[]).map(album=>Number(album.id));
+    let autoCleanup={deleted:0,kept:0};
+    if(expiredIds.length){
+      const placeholders=expiredIds.map(()=>"?").join(",");
+      const expiredPhotos=await env.DB.prepare("SELECT media_url,media_key FROM club_media WHERE album_id IN ("+placeholders+") AND media_type='image'").bind(...expiredIds).all();
+      const mediaRefs=[
+        ...(expiredAlbums.results||[]).flatMap(album=>[album.cover_url,album.cover_key]),
+        ...(expiredPhotos.results||[]).flatMap(photo=>[photo.media_url,photo.media_key])
+      ];
+      await env.DB.batch([
+        env.DB.prepare("DELETE FROM club_media WHERE album_id IN ("+placeholders+") AND media_type='image'").bind(...expiredIds),
+        env.DB.prepare("DELETE FROM club_gallery_albums WHERE id IN ("+placeholders+")").bind(...expiredIds)
+      ]);
+      try{autoCleanup=await deleteMediaIfUnreferenced(env,mediaRefs)}
+      catch(cleanupError){autoCleanup={deleted:0,kept:0,error:String(cleanupError?.message||cleanupError)}}
+    }
+    return json({success:true,id:albumId,photos_count:data.photos.length,autoCleanup},201);
   }catch(error){console.error("Gallery albums POST failed",error);return json({success:false,message:"تعذر إنشاء الألبوم وحفظ صوره"},500)}
 }
 export async function onRequestPut({request,env}){
