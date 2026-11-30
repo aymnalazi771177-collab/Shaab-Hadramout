@@ -54,7 +54,20 @@ export async function onRequestPost({request,env}){
     await ensureTable(env);
     const d=clean(await request.json());if(d.error)return json({success:false,message:d.error},400);
     const result=await env.DB.prepare("INSERT INTO club_archive_media(title,description,media_type,media_url,media_key) VALUES(?,?,?,?,?)").bind(d.title,d.description,d.media_type,d.media_url,d.media_key).run();
-    return json({success:true,id:result.meta.last_row_id},201);
+
+    // Keep only the newest 20 video summaries. Images in the archive are not capped.
+    let autoCleanup={deleted:0,kept:0};
+    if(d.media_type==="video"){
+      const expired=await env.DB.prepare("SELECT id,media_url,media_key FROM club_archive_media WHERE media_type='video' ORDER BY id DESC LIMIT -1 OFFSET 20").all();
+      const ids=(expired.results||[]).map(item=>Number(item.id));
+      if(ids.length){
+        const placeholders=ids.map(()=>"?").join(",");
+        await env.DB.prepare("DELETE FROM club_archive_media WHERE id IN ("+placeholders+")").bind(...ids).run();
+        try{autoCleanup=await deleteMediaIfUnreferenced(env,(expired.results||[]).flatMap(item=>[item.media_key,item.media_url]))}
+        catch(cleanupError){autoCleanup={deleted:0,kept:0,error:String(cleanupError?.message||cleanupError)}}
+      }
+    }
+    return json({success:true,id:result.meta.last_row_id,autoCleanup},201);
   }catch(error){console.error("Archive POST failed",error);return json({success:false,message:"تعذر حفظ مادة ذاكرة النوارس"},500)}
 }
 export async function onRequestPut({request,env}){
