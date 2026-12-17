@@ -1,3 +1,4 @@
+import {deleteMediaIfUnreferenced} from "../_media_cleanup.js";
 import { isAuthorized } from "../_auth.js";
 function json(data, status = 200) {
   return Response.json(data, { status, headers: {
@@ -46,9 +47,10 @@ export async function onRequestPut({ request, env }) {
         return json({ success: false, message: "أدخل رابط فيديو أو بث مباشر من يوتيوب" }, 400);
       }
     }
+    const old=await env.DB.prepare("SELECT stream_url FROM live_stream WHERE id=1").first();
     await env.DB.prepare("UPDATE live_stream SET title = ?, stream_url = ?, stream_type = ?, enabled = ?, updated_at = CURRENT_TIMESTAMP WHERE id = 1").bind(title, url, type, enabled).run();
     const stream = await env.DB.prepare("SELECT title, stream_url, stream_type, enabled, updated_at FROM live_stream WHERE id = 1").first();
-    return json({ success: true, stream });
+    return json({ success: true, stream, mediaCleanup:await deleteMediaIfUnreferenced(env,[old?.stream_url]) });
   } catch (error) {
     return json({ success: false, message: "تعذر حفظ إعدادات البث" }, 500);
   }

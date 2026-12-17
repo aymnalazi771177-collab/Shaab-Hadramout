@@ -80,8 +80,7 @@ export async function onRequestPut({ request, env }) {
     const previous = await env.DB.prepare("SELECT image_url FROM transfers WHERE id = ?").bind(id).first();
     const result = await env.DB.prepare("UPDATE transfers SET player_name = ?, image_url = ?, direction = ?, transfer_type = ?, from_club = ?, to_club = ?, transfer_date = ?, details = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?").bind(data.player_name, data.image_url, data.direction, data.transfer_type, data.from_club, data.to_club, data.transfer_date, data.details, id).run();
     if (!result.meta.changes) return json({ success: false, message: "الانتقال غير موجود" }, 404);
-    await deleteMediaIfUnreferenced(env,[previous?.image_url]);
-    return json({ success: true });
+    return json({success:true,mediaCleanup:await deleteMediaIfUnreferenced(env,[previous?.image_url])});
   } catch (error) {
     return json({ success: false, message: "تعذر تعديل بيانات الانتقال" }, 500);
   }
@@ -95,8 +94,7 @@ export async function onRequestDelete({ request, env }) {
     const previous = await env.DB.prepare("SELECT image_url FROM transfers WHERE id = ?").bind(id).first();
     const result = await env.DB.prepare("DELETE FROM transfers WHERE id = ?").bind(id).run();
     if (!result.meta.changes) return json({ success: false, message: "الانتقال غير موجود" }, 404);
-    await deleteMediaIfUnreferenced(env,[previous?.image_url]);
-    return json({ success: true });
+    return json({success:true,mediaCleanup:await deleteMediaIfUnreferenced(env,[previous?.image_url])});
   } catch (error) {
     return json({ success: false, message: "تعذر حذف بيانات الانتقال" }, 500);
   }

@@ -1,3 +1,4 @@
+import {deleteMediaIfUnreferenced,notificationRefs} from "../_media_cleanup.js";
 import {isAuthorized, tokenHash} from "../_auth.js";
 import {ensureClubNotifications, recordClubNotification} from "../_notifications.js";
 const headers={"Access-Control-Allow-Origin":"*","Access-Control-Allow-Methods":"GET, POST, PUT, DELETE, OPTIONS","Access-Control-Allow-Headers":"Content-Type, Authorization","Cache-Control":"no-store"};
@@ -53,18 +54,18 @@ export async function onRequestPut({request,env}){
  try{
   await ensure(env);
   const b=await request.json(),id=Number(new URL(request.url).searchParams.get("id")),title=String(b.title||"").trim(),body=String(b.body||"").trim(),type=String(b.type||"general"),audience=String(b.audience||"all"),appVersion=String(b.app_version||"").trim();
-  const existing=await env.DB.prepare("SELECT type FROM club_notifications WHERE id=?").bind(id).first();if(!existing)return json({success:false,message:"الإشعار غير موجود"},404);const oldPermission=existing.type==="app_update"?"appUpdates":existing.type==="exclusive"?"customAlerts":"notifications";const newPermission=type==="app_update"?"appUpdates":type==="exclusive"?"customAlerts":"notifications";if(!await isAuthorized(request,env,oldPermission)||!await isAuthorized(request,env,newPermission))return json({success:false,message:"غير مصرح"},401);
+  const existing=await env.DB.prepare("SELECT type,details_json FROM club_notifications WHERE id=?").bind(id).first();if(!existing)return json({success:false,message:"الإشعار غير موجود"},404);const oldPermission=existing.type==="app_update"?"appUpdates":existing.type==="exclusive"?"customAlerts":"notifications";const newPermission=type==="app_update"?"appUpdates":type==="exclusive"?"customAlerts":"notifications";if(!await isAuthorized(request,env,oldPermission)||!await isAuthorized(request,env,newPermission))return json({success:false,message:"غير مصرح"},401);
   if(!Number.isInteger(id)||id<1)return json({success:false,message:"رقم الإشعار غير صحيح"},400);
   if(!title||!body)return json({success:false,message:"عنوان الإشعار ونصه مطلوبان"},400);
   if(title.length>160||body.length>1500||appVersion.length>40)return json({success:false,message:"توجد بيانات أطول من الحد المسموح"},400);
   if(!["all","members","visitors"].includes(audience))return json({success:false,message:"الفئة المستهدفة غير صحيحة"},400);
   if(type==="app_update"&&!appVersion)return json({success:false,message:"رقم الإصدار مطلوب"},400);
-  const result=await env.DB.prepare("UPDATE club_notifications SET title=?,body=?,type=?,audience=?,app_version=? WHERE id=?").bind(title,body,type,audience,appVersion||null,id).run();
-  if(result.meta.changes&&type==="exclusive"){const details=JSON.stringify({content:String(b.content||"").slice(0,12000),cover_image:String(b.cover_image||"").slice(0,2000),images:Array.isArray(b.images)?b.images.slice(0,20).map(x=>String(x).slice(0,2000)):[]});await env.DB.prepare("UPDATE club_notifications SET details_json=? WHERE id=?").bind(details,id).run();}
-  return result.meta.changes?json({success:true}):json({success:false,message:"الإشعار غير موجود"},404);
+  const details=type==="exclusive"?JSON.stringify({content:String(b.content||"").slice(0,12000),cover_image:String(b.cover_image||"").slice(0,2000),images:Array.isArray(b.images)?b.images.slice(0,20).map(x=>String(x).slice(0,2000)):[]}):null;
+  const result=await env.DB.prepare("UPDATE club_notifications SET title=?,body=?,type=?,audience=?,app_version=?,details_json=? WHERE id=?").bind(title,body,type,audience,appVersion||null,details,id).run();
+  return result.meta.changes?json({success:true,mediaCleanup:await deleteMediaIfUnreferenced(env,notificationRefs(existing.details_json))}):json({success:false,message:"الإشعار غير موجود"},404);
  }catch(e){console.error("Notifications PUT failed",e);return json({success:false,message:"تعذر تعديل الإشعار"},500)}
 }
 export async function onRequestDelete({request,env}){
  if(!await isAuthorized(request,env,"notifications")&&!await isAuthorized(request,env,"appUpdates")&&!await isAuthorized(request,env,"customAlerts"))return json({success:false,message:"غير مصرح"},401);
- try{await ensure(env);const id=Number(new URL(request.url).searchParams.get("id"));const row=await env.DB.prepare("SELECT type FROM club_notifications WHERE id=?").bind(id).first();if(!row)return json({success:false,message:"الإشعار غير موجود"},404);const permission=row.type==="app_update"?"appUpdates":row.type==="exclusive"?"customAlerts":"notifications";if(!await isAuthorized(request,env,permission))return json({success:false,message:"غير مصرح"},401);const r=await env.DB.prepare("DELETE FROM club_notifications WHERE id=?").bind(id).run();return r.meta.changes?json({success:true}):json({success:false,message:"الإشعار غير موجود"},404)}catch(e){return json({success:false,message:"تعذر حذف الإشعار"},500)}
+ try{await ensure(env);const id=Number(new URL(request.url).searchParams.get("id"));const row=await env.DB.prepare("SELECT type,details_json FROM club_notifications WHERE id=?").bind(id).first();if(!row)return json({success:false,message:"الإشعار غير موجود"},404);const permission=row.type==="app_update"?"appUpdates":row.type==="exclusive"?"customAlerts":"notifications";if(!await isAuthorized(request,env,permission))return json({success:false,message:"غير مصرح"},401);const r=await env.DB.prepare("DELETE FROM club_notifications WHERE id=?").bind(id).run();return r.meta.changes?json({success:true,mediaCleanup:await deleteMediaIfUnreferenced(env,notificationRefs(row.details_json))}):json({success:false,message:"الإشعار غير موجود"},404)}catch(e){return json({success:false,message:"تعذر حذف الإشعار"},500)}
 }

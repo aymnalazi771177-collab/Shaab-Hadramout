@@ -1,3 +1,4 @@
+import {deleteMediaIfUnreferenced} from "../_media_cleanup.js";
 import { isAuthorized } from "../_auth.js";
 const headers = {
   "Access-Control-Allow-Origin": "*",
@@ -69,15 +70,13 @@ export async function onRequestPut({ request, env }) {
     await ensureTable(env);
     const id = Number(new URL(request.url).searchParams.get("id"));
     if (!Number.isInteger(id) || id < 1) return json({ success: false, message: "رقم الإعلان غير صحيح" }, 400);
-    const previous = await env.DB.prepare("SELECT image_key FROM ads WHERE id=?").bind(id).first();
+    const previous = await env.DB.prepare("SELECT image_key,image_url FROM ads WHERE id=?").bind(id).first();
     if (!previous) return json({ success: false, message: "الإعلان غير موجود" }, 404);
     const data = cleanBody(await request.json());
     if (data.active) await env.DB.prepare("UPDATE ads SET active=0, updated_at=CURRENT_TIMESTAMP WHERE slot=? AND id<>?").bind(data.slot, id).run();
     const result = await env.DB.prepare("UPDATE ads SET slot=?, advertiser_name=?, image_url=?, image_key=?, target_url=?, start_date=?, end_date=?, active=?, updated_at=CURRENT_TIMESTAMP WHERE id=?").bind(data.slot, data.advertiser, data.imageUrl, data.imageKey, data.target, data.start, data.end, data.active, id).run();
-    if (result.meta.changes && previous.image_key && previous.image_key !== data.imageKey && env.NEWS_MEDIA) {
-      try { await env.NEWS_MEDIA.delete(previous.image_key); } catch (error) { console.warn("Old ad image cleanup failed", error); }
-    }
-    return json({ success: true });
+    const mediaCleanup=await deleteMediaIfUnreferenced(env,[previous.image_url,previous.image_key]);
+    return json({success:true,mediaCleanup});
   } catch (error) {
     return json({ success: false, message: error.message || "تعذر تعديل الإعلان" }, 400);
   }
@@ -87,13 +86,11 @@ export async function onRequestDelete({ request, env }) {
   try {
     await ensureTable(env);
     const id = Number(new URL(request.url).searchParams.get("id"));
-    const row = await env.DB.prepare("SELECT image_key FROM ads WHERE id=?").bind(id).first();
+    const row = await env.DB.prepare("SELECT image_key,image_url FROM ads WHERE id=?").bind(id).first();
     if (!row) return json({ success: false, message: "الإعلان غير موجود" }, 404);
     await env.DB.prepare("DELETE FROM ads WHERE id=?").bind(id).run();
-    if (row.image_key && env.NEWS_MEDIA) {
-      try { await env.NEWS_MEDIA.delete(row.image_key); } catch (error) { console.warn("Ad image cleanup failed", error); }
-    }
-    return json({ success: true });
+    const mediaCleanup=await deleteMediaIfUnreferenced(env,[row.image_url,row.image_key]);
+    return json({success:true,mediaCleanup});
   } catch (error) {
     return json({ success: false, message: "تعذر حذف الإعلان" }, 500);
   }

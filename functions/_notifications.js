@@ -1,3 +1,4 @@
+import {deleteMediaIfUnreferenced, notificationRefs} from "./_media_cleanup.js";
 export async function ensureClubNotifications(env) {
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS club_notifications (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, body TEXT NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
   const columns = await env.DB.prepare("PRAGMA table_info(club_notifications)").all();
@@ -8,7 +9,8 @@ export async function ensureClubNotifications(env) {
   if (!names.has("app_version")) await env.DB.prepare("ALTER TABLE club_notifications ADD COLUMN app_version TEXT").run();
   if (!names.has("details_json")) await env.DB.prepare("ALTER TABLE club_notifications ADD COLUMN details_json TEXT").run();
   // Keep the in-app notification bell limited to the most recent seven days.
-  await env.DB.prepare("DELETE FROM club_notifications WHERE datetime(created_at) < datetime('now', '-7 days')").run();
+  const expired=await env.DB.prepare("DELETE FROM club_notifications WHERE datetime(created_at) < datetime('now', '-7 days') RETURNING details_json").all();
+  await deleteMediaIfUnreferenced(env,expired.results.flatMap(row=>notificationRefs(row.details_json)));
 }
 export async function recordClubNotification(env, {title, body, type = "general", referenceId = null, audience = "all", appVersion = ""}) {
   await ensureClubNotifications(env);

@@ -76,7 +76,7 @@ export async function onRequestPost({ request, env }) {
     }
     if (!await validPhoto(env, mediaId)) return json({ success: false, message: "الصورة غير موجودة" }, 404);
     if (body.liked) {
-      await env.DB.prepare("INSERT OR IGNORE INTO club_media_likes(media_id,fan_id) VALUES(?,?)").bind(mediaId, fanId).run();
+      await env.DB.prepare("INSERT OR IGNORE INTO club_media_likes(media_id,fan_id) SELECT id,? FROM club_media WHERE id=? AND media_type='image'").bind(fanId, mediaId).run();
     } else {
       await env.DB.prepare("DELETE FROM club_media_likes WHERE media_id=? AND fan_id=?").bind(mediaId, fanId).run();
     }

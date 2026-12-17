@@ -78,6 +78,7 @@ export async function onRequestPost({ request, env }) {
         ...(expiredImages.results || []).map(item => item.url)
       ];
       await env.DB.batch([
+        env.DB.prepare("DELETE FROM news_comments WHERE news_id IN (" + placeholders + ")").bind(...expiredIds),
         env.DB.prepare("DELETE FROM news_images WHERE news_id IN (" + placeholders + ")").bind(...expiredIds),
         env.DB.prepare("DELETE FROM news WHERE id IN (" + placeholders + ")").bind(...expiredIds)
       ]);
@@ -109,14 +110,15 @@ export async function onRequestPut({ request, env }) {
     const previous = await env.DB.prepare("SELECT image_url FROM news WHERE id = ?").bind(id).first();
     if (!previous) return json({ success: false, message: "الخبر غير موجود" }, 404);
     const previousImages = hasImages ? await env.DB.prepare("SELECT url FROM news_images WHERE news_id = ?").bind(id).all() : { results: [] };
-    const mainImage = body.image_url !== undefined ? String(body.image_url || "") : (hasImages ? (images[0]?.url || "") : "");
+    const mainImage = body.image_url !== undefined ? String(body.image_url || "") : (hasImages ? (images[0]?.url || "") : previous.image_url);
     const isUrgent = body.is_urgent === true || body.is_urgent === 1 || body.is_urgent === "1" ? 1 : 0;
-    const result = await env.DB.prepare("UPDATE news SET title = ?, content = ?, image_url = ?, is_urgent = ? WHERE id = ?").bind(title, String(body.content || ""), mainImage, isUrgent, id).run();
+    const updates=[env.DB.prepare("UPDATE news SET title = ?, content = ?, image_url = ?, is_urgent = ? WHERE id = ?").bind(title, String(body.content || ""), mainImage, isUrgent, id)];
+    if(hasImages)updates.push(
+      env.DB.prepare("DELETE FROM news_images WHERE news_id = ?").bind(id),
+      ...images.map((image,index)=>env.DB.prepare("INSERT INTO news_images (news_id, url, sort_order) VALUES (?, ?, ?)").bind(id,image.url,index))
+    );
+    const [result]=await env.DB.batch(updates);
     if (!result.meta.changes) return json({ success: false, message: "الخبر غير موجود" }, 404);
-    if (hasImages) {
-      await env.DB.prepare("DELETE FROM news_images WHERE news_id = ?").bind(id).run();
-      if (images.length) await env.DB.batch(images.map((image, index) => env.DB.prepare("INSERT INTO news_images (news_id, url, sort_order) VALUES (?, ?, ?)").bind(id, image.url, index)));
-    }
     const mediaCleanup = await deleteMediaIfUnreferenced(env, [previous.image_url, ...(previousImages.results || []).map(image => image.url)]);
     return json({ success: true, mediaCleanup });
   } catch {
@@ -132,8 +134,11 @@ export async function onRequestDelete({ request, env }) {
     const previous = await env.DB.prepare("SELECT image_url FROM news WHERE id = ?").bind(id).first();
     if (!previous) return json({ success: false, message: "الخبر غير موجود" }, 404);
     const previousImages = await env.DB.prepare("SELECT url FROM news_images WHERE news_id = ?").bind(id).all();
-    await env.DB.prepare("DELETE FROM news_images WHERE news_id = ?").bind(id).run();
-    await env.DB.prepare("DELETE FROM news WHERE id = ?").bind(id).run();
+    await env.DB.batch([
+      env.DB.prepare("DELETE FROM news_comments WHERE news_id = ?").bind(id),
+      env.DB.prepare("DELETE FROM news_images WHERE news_id = ?").bind(id),
+      env.DB.prepare("DELETE FROM news WHERE id = ?").bind(id)
+    ]);
     let mediaCleanup;
     try {
       mediaCleanup = await deleteMediaIfUnreferenced(env, [previous.image_url, ...(previousImages.results || []).map(image => image.url)]);

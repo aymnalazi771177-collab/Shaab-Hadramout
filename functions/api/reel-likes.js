@@ -67,7 +67,7 @@ export async function onRequestPost({ request, env }) {
     if (body.liked === false) {
       await env.DB.prepare("DELETE FROM club_reel_likes WHERE story_id=? AND visitor_hash=?").bind(storyId, visitorHash).run();
     } else {
-      await env.DB.prepare("INSERT OR IGNORE INTO club_reel_likes(story_id,visitor_hash) VALUES(?,?)").bind(storyId, visitorHash).run();
+      await env.DB.prepare("INSERT OR IGNORE INTO club_reel_likes(story_id,visitor_hash) SELECT i.id,? FROM club_reel_items i JOIN club_reel_groups g ON g.id=i.group_id WHERE i.id=? AND g.active=1").bind(visitorHash, storyId).run();
     }
     return json(await getState(env, storyId, visitorKey));
   } catch (error) {

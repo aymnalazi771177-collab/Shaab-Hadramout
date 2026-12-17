@@ -32,9 +32,11 @@ export async function onRequestGet({ request, env }) {
     });
     const objects = result.objects || [];
     const bytes = objects.reduce((sum, object) => sum + Number(object.size || 0), 0);
-    let d1Bytes = null;
+    let d1Bytes = null, pendingCleanup = null;
     if (!cursor && env.DB) {
       try {
+        const queue=await env.DB.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='club_media_cleanup'").first();
+        pendingCleanup=queue?Number((await env.DB.prepare("SELECT COUNT(*) AS n FROM club_media_cleanup").first()).n):0;
         const d1Usage = await env.DB.prepare("SELECT 1 AS ok").all();
         const measuredSize = Number(d1Usage?.meta?.size_after);
         if (Number.isFinite(measuredSize) && measuredSize >= 0) d1Bytes = measuredSize;
@@ -47,6 +49,7 @@ export async function onRequestGet({ request, env }) {
       success: true,
       bytes,
       d1Bytes,
+      pendingCleanup,
       objects: objects.length,
       nextCursor: result.truncated ? (result.cursor || null) : null,
       complete: !result.truncated,

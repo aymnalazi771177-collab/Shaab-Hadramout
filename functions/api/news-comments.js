@@ -72,8 +72,9 @@ export async function onRequestPost({ request, env }) {
     if (comment.length > 1000) return json({ success: false, message: "التعليق طويل جداً، الحد الأقصى 1000 حرف" }, 400);
     const exists = await env.DB.prepare("SELECT id FROM news WHERE id=?").bind(newsId).first();
     if (!exists) return json({ success: false, message: "الخبر غير موجود" }, 404);
-    await env.DB.prepare("INSERT INTO news_comments(news_id, fan_id, member_name, comment) VALUES(?,?,?,?)")
-      .bind(newsId, fan.id, fan.full_name, comment).run();
+    const inserted=await env.DB.prepare("INSERT INTO news_comments(news_id, fan_id, member_name, comment) SELECT id,?,?,? FROM news WHERE id=?")
+      .bind(fan.id, fan.full_name, comment, newsId).run();
+    if(!inserted.meta.changes)return json({success:false,message:"الخبر غير موجود"},404);
     return json({ success: true, message: "تم نشر تعليقك" }, 201);
   } catch (error) {
     console.error("News comment create failed", error);

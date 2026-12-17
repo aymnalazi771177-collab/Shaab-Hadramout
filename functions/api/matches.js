@@ -144,7 +144,7 @@ export async function onRequestPut({ request, env }) {
       await recordClubNotification(env, {title:"انتهت مباراة شعب حضرموت", body:resultText, type:"result", referenceId:id});
       await sendClubPush(env, "matches", {title:"انتهت مباراة شعب حضرموت",body:resultText,url:"/",matchId:String(id)});
     }
-    await deleteMediaIfUnreferenced(env,[previous.opponent_logo_url,previous.home_logo_url]);
+    const mediaCleanup=await deleteMediaIfUnreferenced(env,[previous.opponent_logo_url,previous.home_logo_url]);
     if (data.status === "finished" && data.home_score !== null && data.away_score !== null) {
       const clubScore = data.is_home ? data.home_score : data.away_score;
       const opponentScore = data.is_home ? data.away_score : data.home_score;
@@ -158,7 +158,7 @@ export async function onRequestPut({ request, env }) {
       await env.DB.prepare("UPDATE fan_predictions SET points=0, settled=0, updated_at=CURRENT_TIMESTAMP WHERE match_id=?")
         .bind(id).run();
     }
-    return json({ success: true });
+    return json({success:true,mediaCleanup});
   } catch (error) {
     console.error("Matches PUT failed", error);
     return json({ success: false, message: "تعذر تعديل المباراة" }, 500);
@@ -171,12 +171,13 @@ export async function onRequestDelete({ request, env }) {
     const id = Number(new URL(request.url).searchParams.get("id"));
     if (!Number.isInteger(id) || id < 1) return json({ success: false, message: "رقم المباراة غير صحيح" }, 400);
     const previous = await env.DB.prepare("SELECT opponent_logo_url,home_logo_url FROM matches WHERE id = ?").bind(id).first();
-    const result = await env.DB.prepare("DELETE FROM matches WHERE id = ?").bind(id).run();
-    if (!result.meta.changes) return json({ success: false, message: "المباراة غير موجودة" }, 404);
-    // Remove predictions with the deleted match so orphaned scores cannot remain on the leaderboard.
-    await env.DB.prepare("DELETE FROM fan_predictions WHERE match_id = ?").bind(id).run();
-    await deleteMediaIfUnreferenced(env,[previous?.opponent_logo_url,previous?.home_logo_url]);
-    return json({ success: true });
+    if(!previous)return json({success:false,message:"المباراة غير موجودة"},404);
+    await env.DB.batch([
+      env.DB.prepare("DELETE FROM fan_predictions WHERE match_id = ?").bind(id),
+      env.DB.prepare("DELETE FROM man_of_match_votes WHERE match_id=?").bind(id),
+      env.DB.prepare("DELETE FROM matches WHERE id = ?").bind(id)
+    ]);
+    return json({success:true,mediaCleanup:await deleteMediaIfUnreferenced(env,[previous?.opponent_logo_url,previous?.home_logo_url])});
   } catch (error) {
     console.error("Matches DELETE failed", error);
     return json({ success: false, message: "تعذر حذف المباراة" }, 500);
