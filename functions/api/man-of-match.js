@@ -46,29 +46,29 @@ async function settingsFor(env,id) {
   return await env.DB.prepare("SELECT * FROM match_vote_settings WHERE match_id=?").bind(id).first();
 }
 function pollWindow(match,setting) {
-  const start = setting ? Number(setting.opens_at) : Date.parse(match.finished_at||"");
-  const end = setting ? Number(setting.closes_at) : start + 86400000;
-  const opened = match.status === "finished" && Number.isFinite(start) && Date.now() >= start;
-  return {start,end,opened,closed:opened && (Date.now()>=end || (setting && !Number(setting.visible)))};
+  if(!setting)return {start:NaN,end:NaN,opened:false,closed:false};
+  const start=Number(setting.opens_at),end=Number(setting.closes_at);
+  const opened=match.status==="finished" && Number.isFinite(start) && Date.now()>=start;
+  return {start,end,opened,closed:opened && (Date.now()>=end || !Number(setting.visible))};
 }
 function candidateIds(match,setting) {
-  const ids=participantIds(match);
-  return setting?idsOf(setting.candidate_ids).filter(id=>ids.includes(id)):ids;
+  return setting?idsOf(setting.candidate_ids):[];
 }
 async function getPoll(env, match, fan, admin = false, setting = null) {
-  const ids = candidateIds(match,setting);
+  // Legacy automatic polls are retired. Their recorded votes remain available to management.
+  const countsRows=await env.DB.prepare("SELECT player_id,COUNT(*) AS votes FROM man_of_match_votes WHERE match_id=? GROUP BY player_id").bind(match.id).all();
+  const counts=new Map((countsRows.results||[]).map(x=>[Number(x.player_id),Number(x.votes)]));
+  const ids=setting?candidateIds(match,setting):admin?[...new Set([...participantIds(match),...counts.keys()])]:[];
   let players = [];
   if (ids.length) {
     const marks = ids.map(() => "?").join(",");
     const rows = await env.DB.prepare(`SELECT id,name,number,position,image_url FROM players WHERE position <> 'المدرب' AND id IN (${marks}) ORDER BY CAST(number AS INTEGER),id`).bind(...ids).all();
     players = rows.results || [];
   }
-  const countsRows = await env.DB.prepare("SELECT player_id,COUNT(*) AS votes FROM man_of_match_votes WHERE match_id=? GROUP BY player_id").bind(match.id).all();
-  const counts = new Map((countsRows.results || []).map(x => [Number(x.player_id), Number(x.votes)]));
-  const totalVotes = players.reduce((sum,p)=>sum+(counts.get(Number(p.id))||0),0);
+  const totalVotes = setting ? players.reduce((sum,p)=>sum+(counts.get(Number(p.id))||0),0) : admin ? [...counts.values()].reduce((sum,n)=>sum+n,0) : 0;
   const {start,end:endsAt,opened,closed} = pollWindow(match,setting);
   let myVote = null;
-  if (fan) {
+  if (fan && setting) {
     myVote = await env.DB.prepare("SELECT player_id FROM man_of_match_votes WHERE match_id=? AND fan_id=?").bind(match.id, fan.id).first();
   }
   const showCounts = closed || admin || !!myVote;
@@ -118,7 +118,7 @@ export async function onRequestGet({ request, env }) {
     return json(await getPoll(env,match,fan,admin,await settingsFor(env,id)));
   } catch (error) {
     console.error("Man of match GET failed", error);
-    return json({success:false,message:"تعذر تحميل تصويت رجل المباراة"},500);
+    return json({success:false,message:"تعذر تحميل التصويت لنجم المباراة"},500);
   }
 }
 export async function onRequestPost({ request, env }) {
@@ -131,7 +131,7 @@ export async function onRequestPost({ request, env }) {
     const matchId = Number(body.match_id), playerId = Number(body.player_id);
     if (!Number.isInteger(matchId) || matchId < 1 || !Number.isInteger(playerId) || playerId < 1) return json({success:false,message:"اختر لاعباً صحيحاً"},400);
     const match = await env.DB.prepare("SELECT "+matchColumns+" FROM matches WHERE id=?").bind(matchId).first();
-    if (!match || match.status !== "finished" || !match.finished_at) return json({success:false,message:"التصويت لم يفتح لهذه المباراة بعد"},400);
+    if (!match || match.status !== "finished") return json({success:false,message:"التصويت لم يفتح لهذه المباراة بعد"},400);
     const setting=await settingsFor(env,matchId);
     const window=pollWindow(match,setting);
     if(!window.opened||window.closed)return json({success:false,message:"التصويت غير متاح حالياً"},400);
@@ -140,11 +140,10 @@ export async function onRequestPost({ request, env }) {
     const now=Date.now();
     const result=await env.DB.prepare(`INSERT OR IGNORE INTO man_of_match_votes (match_id,fan_id,player_id)
       SELECT m.id,?,p.id FROM matches m JOIN players p ON p.id=? AND p.position<>'المدرب'
-      WHERE m.id=? AND m.status='finished' AND EXISTS (SELECT 1 FROM json_each(m.played_players_json) WHERE CAST(value AS INTEGER)=p.id)
-      AND (EXISTS (SELECT 1 FROM match_vote_settings s WHERE s.match_id=m.id AND s.visible=1 AND s.opens_at<=? AND s.closes_at>?
-        AND EXISTS(SELECT 1 FROM json_each(s.candidate_ids) WHERE CAST(value AS INTEGER)=p.id))
-        OR (NOT EXISTS(SELECT 1 FROM match_vote_settings WHERE match_id=m.id) AND m.finished_at=? AND ?>?))`)
-      .bind(fan.id,playerId,matchId,now,now,match.finished_at,window.end,now).run();
+      WHERE m.id=? AND m.status='finished'
+      AND EXISTS (SELECT 1 FROM match_vote_settings s WHERE s.match_id=m.id AND s.visible=1 AND s.opens_at<=? AND s.closes_at>?
+        AND EXISTS(SELECT 1 FROM json_each(s.candidate_ids) WHERE CAST(value AS INTEGER)=p.id))`)
+      .bind(fan.id,playerId,matchId,now,now).run();
     if(!result.meta?.changes){
       const prior=await env.DB.prepare("SELECT player_id FROM man_of_match_votes WHERE match_id=? AND fan_id=?").bind(matchId,fan.id).first();
       return json({success:false,message:prior?"سبق أن صوّت لهذه المباراة، ولا يمكن تغيير التصويت":"التصويت غير متاح حالياً"},prior?409:400);
@@ -173,7 +172,7 @@ async function configurePoll(request,env,body) {
   }
   if(body.operation!=="publish")return json({success:false,message:"طلب غير صالح"},400);
   const hours=Number(body.hours), ids=[...new Set((Array.isArray(body.candidate_ids)?body.candidate_ids:[]).map(Number))];
-  if(!Number.isInteger(hours)||hours<1||hours>72||!ids.length||ids.length>30||ids.some(x=>!Number.isSafeInteger(x)||x<1||!participantIds(match).includes(x)))
+  if(!Number.isInteger(hours)||hours<1||hours>72||!ids.length||ids.length>30||ids.some(x=>!Number.isSafeInteger(x)||x<1))
     return json({success:false,message:"حدد المرشحين المشاركين ومدة من ساعة إلى 72 ساعة"},400);
   const marks=ids.map(()=>"?").join(",");
   const players=await env.DB.prepare("SELECT id FROM players WHERE position<>'المدرب' AND id IN ("+marks+")").bind(...ids).all();
